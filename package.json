@@ -5,6 +5,14 @@
   "license": "MIT",
   "type": "module",
   "author": "Pavel Boldyrev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/asdfML/pi-cc-codex-compaction.git"
+  },
+  "homepage": "https://github.com/asdfML/pi-cc-codex-compaction#readme",
+  "bugs": {
+    "url": "https://github.com/asdfML/pi-cc-codex-compaction/issues"
+  },
   "keywords": [
     "pi-package",
     "pi-extension",
