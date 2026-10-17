@@ -31,7 +31,7 @@ function excluded(path: string): boolean {
     || basename(path) === "MEMORY.md";
 }
 
-function collectPaths(entries: SessionEntry[], cwd: string, skillPaths: Set<string>) {
+function collectPaths(entries: SessionEntry[], cwd: string, skillPaths: Set<string>, edited: Set<string>) {
   const used = new Map<string, number>();
   const instructions = new Set<string>();
   let sequence = 0;
@@ -59,7 +59,8 @@ function collectPaths(entries: SessionEntry[], cwd: string, skillPaths: Set<stri
     }
   };
   for (const entry of entries) {
-    if (entry.type !== "message") continue;
+    // Content excluded or rewritten by context_edit must not come back through restore.
+    if (entry.type !== "message" || edited.has(entry.id)) continue;
     const m = entry.message;
     if (m.role === "assistant") {
       for (const c of m.content) if (c.type === "toolCall") calls.set(c.id, c);
@@ -109,7 +110,8 @@ export default function (pi: ExtensionAPI) {
 
     const skillPaths = new Set(pi.getCommands().filter(c => c.source === "skill")
       .map(c => pathOf(c.sourceInfo.path, ctx.cwd)));
-    const { used, instructions } = collectPaths(branch.slice(0, index), ctx.cwd, skillPaths);
+    const edited = new Set(branch.flatMap(e => e.type === "context_edit" ? [e.targetId] : []));
+    const { used, instructions } = collectPaths(branch.slice(0, index), ctx.cwd, skillPaths, edited);
     const agents = new Map<string, Resource>();
     // Refresh only instruction files Pi already loaded, preserving its trust and scope choices.
     for (const match of ctx.getSystemPrompt().matchAll(INSTRUCTIONS)) {

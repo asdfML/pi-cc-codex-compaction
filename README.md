@@ -37,7 +37,7 @@ Claude options (same settings block):
 - `retainedUserMessages` (default 5): the last N user prompts are appended verbatim to the summary in `<recent-user-messages>` (each capped at ~2k tokens, carried forward across compactions), including prompts Pi keeps verbatim after the summary; `kept="k"` marks those so the next compaction does not list them twice. `0` disables.
 - After compaction, still-running `pi-background-tasks` tasks and active `pi-subagents` async runs are listed for the model (their public event-bus APIs), like Claude Code's post-compact `task_status`.
 - The summarizer also sees the part Pi keeps verbatim (`retainedSuffix`, not summarized), so a turn split by Pi's cut point is not mistaken for pending work.
-- The summarizer sees full tool results (Claude Code behaviour). If the history cannot fit the model window, it falls back to Pi's serializer, which cuts each tool result to 2,000 characters.
+- The summarizer sees full tool results (Claude Code behaviour). If the history cannot fit the model window, it falls back to Pi's serializer, which cuts each tool result to 2,000 characters; if that still does not fit, the oldest history is dropped (marked in the transcript). A prompt-too-long answer is retried twice with a 20% smaller budget, like Claude Code.
 - How much recent history stays verbatim is Pi's `compaction.keepRecentTokens` (per model via `compaction.modelOverrides`). Claude Code's full compact keeps almost nothing; ~8000 keeps roughly the last exchange.
 
 ## Install (local)
@@ -51,6 +51,8 @@ pi install ./        # or add the path to "packages" in ~/.pi/agent/settings.jso
 Do not also load `npm:pi-openai-toolkit` as a separate Pi package: this package registers its runtime itself.
 
 ## Notes
+
+- `npm test`: handler tests load the Pi host from the managed install (`~/.pi/agent/install`) or `PI_HOST_MODULES`; they are skipped without it.
 
 - `pi-openai-toolkit` is pinned exactly because internal modules (`src/remote-v2-client.ts`, `src/serializer.ts`, …) are imported.
 - Persisted markers (`claude-continuation-summary-v1`, `codex-0.162.1`) are part of session format; changing them orphans existing checkpoints.

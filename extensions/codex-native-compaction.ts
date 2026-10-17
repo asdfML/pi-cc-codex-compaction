@@ -120,9 +120,13 @@ export async function sourceUsers(ctx: ExtensionContext, previous: any, projecti
   return structuredClone([...carried, ...fresh]);
 }
 
-function itemTokens(item: Item): number {
-  if (["compaction", "reasoning"].includes(item.type) && typeof item.encrypted_content === "string") {
-    return Math.ceil(Math.max(0, Math.floor(Buffer.byteLength(item.encrypted_content) * 3 / 4) - 650) / 4);
+export function itemTokens(item: Item): number {
+  const encrypted = typeof item.encrypted_content === "string" ? Buffer.byteLength(item.encrypted_content) : undefined;
+  // Codex 0.163.0 protocol::estimate_compaction_content_length: checkpoints carry replay caches,
+  // ~12 ciphertext bytes per token. The reasoning formula overcounts them ~2x and blocked re-compaction.
+  if (item.type === "compaction" && encrypted !== undefined) return Math.ceil(Math.ceil(encrypted / 3) / 4);
+  if (item.type === "reasoning" && encrypted !== undefined) {
+    return Math.ceil(Math.max(0, Math.floor(encrypted * 3 / 4) - 650) / 4);
   }
   let imageAdjustment = 0;
   const json = JSON.stringify(item, (name, value) => {
