@@ -1,10 +1,10 @@
 import { readFile } from "node:fs/promises";
 import {
-  buildSessionProjection, convertToLlm, serializeConversation,
+  buildSessionProjection, convertToLlm, parseSkillBlock, serializeConversation,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { strategyOf } from "../src/strategy.ts";
-import { formatUserMessages, recentUserMessages, serializeFull } from "../src/transcript.ts";
+import { formatUserMessages, recentUserMessages, serializeFull, userPrompts } from "../src/transcript.ts";
 
 const MAX_SUMMARY_TOKENS = 8192;
 
@@ -19,11 +19,13 @@ export default function (pi: ExtensionAPI) {
       const systemPrompt = (await readFile(new URL("../prompts/claude-compaction-prompt.md", import.meta.url), "utf8")).trim();
       if (!systemPrompt) throw new Error("Claude compaction prompt is empty");
       const older = convertToLlm(p.messagesToSummarize), prefix = convertToLlm(p.turnPrefixMessages);
-      // Pi may cut inside a turn; showing the summarizer what stays verbatim keeps it from
-      // treating already-answered requests in splitTurnPrefix as pending.
-      const keptAt = event.branchEntries.findIndex(e => e.id === p.firstKeptEntryId);
-      const retained = keptAt < 0 ? [] : convertToLlm(buildSessionProjection(event.branchEntries.slice(keptAt)).messages
-        .filter(m => m.role !== "system"));
+      // Pi may cut inside a turn; showing the summarizer what stays verbatim keeps it from treating
+      // already-answered requests in splitTurnPrefix as pending. Project the whole branch: the kept span
+      // can start inside the previous compaction's tail, where a raw slice would replay that compaction.
+      const projected = buildSessionProjection(event.branchEntries).entries;
+      const keptAt = projected.findIndex(e => e.sourceEntry.id === p.firstKeptEntryId);
+      const retainedMessages = keptAt < 0 ? [] : projected.slice(keptAt).flatMap(e => e.messages).filter(m => m.role !== "system");
+      const retained = convertToLlm(retainedMessages);
       const build = (serialize: typeof serializeFull) => JSON.stringify({
         previousSummary: p.previousSummary ?? null,
         olderConversation: serialize(older),
@@ -32,9 +34,10 @@ export default function (pi: ExtensionAPI) {
         retainedSuffix: serialize(retained),
       });
       // Full tool results like Claude Code; Pi's truncating serializer only when that cannot fit.
-      const budget = (model.contextWindow - MAX_SUMMARY_TOKENS - 10_000) * 4 - systemPrompt.length;
+      // Bytes, not characters: ~4 per token for ASCII, conservative for Cyrillic (2 bytes per character).
+      const budget = (model.contextWindow - MAX_SUMMARY_TOKENS - 10_000) * 4 - Buffer.byteLength(systemPrompt);
       let transcript = build(serializeFull), mode = "full tool results";
-      if (transcript.length > budget) { transcript = build(serializeConversation); mode = "truncated tool results"; }
+      if (Buffer.byteLength(transcript) > budget) { transcript = build(serializeConversation); mode = "truncated tool results"; }
       ctx.ui.notify(`Claude compaction: ${model.id}, ${mode}`, "info");
       const response = await ctx.modelRegistry.complete(model, {
         systemPrompt,
@@ -56,7 +59,9 @@ export default function (pi: ExtensionAPI) {
       let summary = response.content.filter(c => c.type === "text").map(c => c.text).join("\n").trim();
       if (!summary) throw new Error("Claude returned an empty summary");
       const keepUsers = (pi.getSettings() as Record<string, any>)["pi-cc-codex-compaction"]?.claude?.retainedUserMessages;
-      summary += formatUserMessages(recentUserMessages(p.previousSummary, [...older, ...prefix], retained,
+      summary += formatUserMessages(recentUserMessages(p.previousSummary,
+        userPrompts([...p.messagesToSummarize, ...p.turnPrefixMessages], parseSkillBlock),
+        userPrompts(retainedMessages, parseSkillBlock),
         Number.isInteger(keepUsers) ? keepUsers : 5));
 
       // Preserve Pi's file-operation metadata across subsequent compactions.

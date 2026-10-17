@@ -35,19 +35,29 @@ function clip(text: string): string {
   return `${text.slice(0, half)}\n…[${text.length - PER_MESSAGE_CHARS} characters truncated]…\n${text.slice(-half)}`;
 }
 
+// Prompts the user typed. Takes Pi's AgentMessages (before convertToLlm): there, extension notifications,
+// `!bash` runs and branch/compaction summaries are not role "user". A skill invocation keeps only
+// `/skill:name args`, not the expanded SKILL.md (`parseSkill` is Pi's parseSkillBlock).
+export function userPrompts(messages: { role: string; content?: unknown }[],
+  parseSkill: (text: string) => { name: string; userMessage?: string } | null = () => null): string[] {
+  return messages.filter(m => m.role === "user").map(m => {
+    const text = contentText(m.content, "").trim();
+    const skill = parseSkill(text);
+    return skill ? `/skill:${skill.name}${skill.userMessage ? ` ${skill.userMessage}` : ""}` : text;
+  }).filter(Boolean).map(clip);
+}
+
 // The last `count` user prompts, verbatim, carried forward across compactions. `retained` is the
 // tail Pi keeps after the summary; it is listed too, and `kept` marks how many block items came from
 // it, since the next compaction re-reads that tail as fresh history.
-export function recentUserMessages(previousSummary: string | undefined, summarized: Message[], retained: Message[], count: number) {
-  const match = previousSummary?.match(new RegExp(`<${TAG}(?: kept="(\\d+)")?>\\n([\\s\\S]*?)\\n</${TAG}>`));
+export function recentUserMessages(previousSummary: string | undefined, summarized: string[], retained: string[], count: number) {
+  // Last match: the summary body may itself quote such a block.
+  const match = [...previousSummary?.matchAll(new RegExp(`<${TAG}(?: kept="(\\d+)")?>\n([\\s\\S]*?)\n</${TAG}>`, "g")) ?? []].at(-1);
   let carried: string[] = [];
   try { carried = match ? JSON.parse(match[2]) : []; } catch {}
   carried = carried.slice(0, Math.max(0, carried.length - Number(match?.[1] ?? 0)));
-  const users = (messages: Message[]) => messages.filter(m => m.role === "user")
-    .map(m => contentText(m.content, "").trim()).filter(Boolean).map(clip);
-  const tail = users(retained);
-  const items = count > 0 ? [...carried, ...users(summarized), ...tail].slice(-count) : [];
-  return { items, kept: Math.min(tail.length, items.length) };
+  const items = count > 0 ? [...carried, ...summarized, ...retained].slice(-count) : [];
+  return { items, kept: Math.min(retained.length, items.length) };
 }
 
 export function formatUserMessages({ items, kept }: { items: string[]; kept: number }): string {
