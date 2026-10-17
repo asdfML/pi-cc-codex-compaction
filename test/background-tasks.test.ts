@@ -18,3 +18,11 @@ test("returns only running tasks from pi-background-tasks", async () => {
 test("no provider → empty after timeout", async () => {
   assert.deepEqual(await runningBackgroundTasks(bus(), 20), []);
 });
+
+test("returns only active pi-subagents runs", async () => {
+  const { activeSubagents } = await import("../src/background-tasks.ts");
+  const events = bus();
+  events.on("subagents:rpc:v1:request", (req: any) => events.emit(`subagents:rpc:v1:reply:${req.requestId}`, { version: 1, requestId: req.requestId, success: true,
+    data: { asyncSnapshot: { runs: [{ id: "r1", kind: "subagent", label: "reviewer", state: "running" }, { id: "r2", kind: "subagent", label: "x", state: "complete" }] } } }));
+  assert.deepEqual((await activeSubagents(events)).map(r => r.id), ["r1"]);
+});

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import {
-  convertToLlm, serializeConversation,
+  buildSessionProjection, convertToLlm, serializeConversation,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { strategyOf } from "../src/strategy.ts";
@@ -19,11 +19,17 @@ export default function (pi: ExtensionAPI) {
       const systemPrompt = (await readFile(new URL("../prompts/claude-compaction-prompt.md", import.meta.url), "utf8")).trim();
       if (!systemPrompt) throw new Error("Claude compaction prompt is empty");
       const older = convertToLlm(p.messagesToSummarize), prefix = convertToLlm(p.turnPrefixMessages);
+      // Pi may cut inside a turn; showing the summarizer what stays verbatim keeps it from
+      // treating already-answered requests in splitTurnPrefix as pending.
+      const keptAt = event.branchEntries.findIndex(e => e.id === p.firstKeptEntryId);
+      const retained = keptAt < 0 ? [] : convertToLlm(buildSessionProjection(event.branchEntries.slice(keptAt)).messages
+        .filter(m => m.role !== "system"));
       const build = (serialize: typeof serializeFull) => JSON.stringify({
         previousSummary: p.previousSummary ?? null,
         olderConversation: serialize(older),
         splitTurnPrefix: serialize(prefix),
         isSplitTurn: p.isSplitTurn,
+        retainedSuffix: serialize(retained),
       });
       // Full tool results like Claude Code; Pi's truncating serializer only when that cannot fit.
       const budget = (model.contextWindow - MAX_SUMMARY_TOKENS - 10_000) * 4 - systemPrompt.length;

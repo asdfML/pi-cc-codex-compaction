@@ -22,3 +22,20 @@ export function runningBackgroundTasks(events: ExtensionAPI["events"], timeoutMs
     events.emit(REQUEST, { schema_version: "pi-background-tasks.extension-request.v1", request_id: requestId, operation: "status", payload: {} });
   });
 }
+
+export type ActiveSubagent = { id: string; kind: string; label: string; state: string; startedAt?: number; activity?: unknown };
+
+// pi-subagents in-process RPC (docs/extension-api.md "In-process event-bus RPC"): active async runs.
+export function activeSubagents(events: ExtensionAPI["events"], timeoutMs = 1_000): Promise<ActiveSubagent[]> {
+  const requestId = randomUUID();
+  return new Promise(resolve => {
+    let off = () => {};
+    const done = (runs: ActiveSubagent[]) => { clearTimeout(timer); off(); resolve(runs); };
+    const timer = setTimeout(() => done([]), timeoutMs);
+    off = events.on(`subagents:rpc:v1:reply:${requestId}`, (reply: any) => done(reply?.success
+      ? (reply.data?.asyncSnapshot?.runs ?? []).filter((r: any) => r.state === "queued" || r.state === "running")
+        .map(({ id, kind, label, state, startedAt, activity }: any) => ({ id, kind, label, state, startedAt, activity }))
+      : []));
+    events.emit("subagents:rpc:v1:request", { version: 1, requestId, method: "status", params: {} });
+  });
+}

@@ -6,7 +6,7 @@ import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { strategyOf } from "../src/strategy.ts";
-import { runningBackgroundTasks } from "../src/background-tasks.ts";
+import { activeSubagents, runningBackgroundTasks } from "../src/background-tasks.ts";
 
 const AGENTS = /^AGENTS(?:\.override)?\.md$/i;
 const INSTRUCTIONS = /<project_instructions path="([^"]+)">\n[\s\S]*?\n<\/project_instructions>/g;
@@ -147,10 +147,14 @@ export default function (pi: ExtensionAPI) {
       resources.push({ ...item, kind: "file", text: item.text && item.text.length <= PER_RESOURCE ? item.text : undefined,
         note: item.text && item.text.length > PER_RESOURCE ? "File exceeds approximately 5,000 tokens; read on demand" : item.note });
     }
-    const tasks = await runningBackgroundTasks(pi.events);
+    // Claude Code's post-compact task_status: work still running when the context was compacted.
+    const [tasks, subagents] = await Promise.all([runningBackgroundTasks(pi.events), activeSubagents(pi.events)]);
     if (tasks.length) resources.push({ kind: "background_tasks", path: "pi-background-tasks", modified: 0, order: 0,
       note: "Background tasks still running when the context was compacted; check them with bg_status",
       text: JSON.stringify(tasks) });
+    if (subagents.length) resources.push({ kind: "subagents", path: "pi-subagents", modified: 0, order: 0,
+      note: "Async subagent runs still active when the context was compacted; check them with the subagent status action",
+      text: JSON.stringify(subagents) });
     cached = { key, agents, resources };
     const failed = [...agents.values(), ...resources].filter(r => r.note?.startsWith("Unavailable"));
     if (failed.length) ctx.ui.notify(`Claude context restore: ${failed.length} file(s) unavailable; paths retained`, "warning");
@@ -164,7 +168,8 @@ export default function (pi: ExtensionAPI) {
     if (bundle) ctx.ui.notify(`Claude context restored: ${bundle.agents.size} AGENTS, ` +
       `${bundle.resources.filter(r => r.kind === "skill").length} skills, ` +
       `${bundle.resources.filter(r => r.kind === "file").length} files/references, ` +
-      `${bundle.resources.some(r => r.kind === "background_tasks") ? "running background tasks" : "no background tasks"}`, "info");
+      `${bundle.resources.some(r => r.kind === "background_tasks") ? "running background tasks" : "no background tasks"}, ` +
+      `${bundle.resources.some(r => r.kind === "subagents") ? "active subagents" : "no subagents"}`, "info");
   });
 
   pi.on("before_agent_start", async (event, ctx) => {

@@ -35,6 +35,8 @@ Claude options (same settings block):
 ```
 
 - `retainedUserMessages` (default 5): the last N user prompts are appended verbatim to the summary in `<recent-user-messages>` (each capped at ~2k tokens, carried forward across compactions). `0` disables.
+- After compaction, still-running `pi-background-tasks` tasks and active `pi-subagents` async runs are listed for the model (their public event-bus APIs), like Claude Code's post-compact `task_status`.
+- The summarizer also sees the part Pi keeps verbatim (`retainedSuffix`, not summarized), so a turn split by Pi's cut point is not mistaken for pending work.
 - The summarizer sees full tool results (Claude Code behaviour). If the history cannot fit the model window, it falls back to Pi's serializer, which cuts each tool result to 2,000 characters.
 - How much recent history stays verbatim is Pi's `compaction.keepRecentTokens` (per model via `compaction.modelOverrides`). Claude Code's full compact keeps almost nothing; ~8000 keeps roughly the last exchange.
 
