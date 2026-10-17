@@ -7,6 +7,10 @@ Pi compaction that follows the host harness of the active model:
 
 Other models fall through to Pi's default compaction.
 
+## Codex input estimate versus remote admission
+
+Before the remote call, the Codex path rewrites only the trailing run of tool outputs (call IDs kept) while a rough bytes/4 estimate exceeds the model window. The estimate only decides how much to trim. If the estimate still exceeds the window, the best-effort history is sent anyway, as in Codex 0.162.1. User and assistant messages and earlier checkpoints are never dropped to make it fit. Only the actual Remote V2 response decides admission. A rejection, or any response without an encrypted checkpoint, cancels compaction and keeps the session history. `.agents/skills/verify-compaction/probe-astra-estimate.mjs` is a live probe for the whitespace-heavy case (real Remote V2 call, synthetic data).
+
 ## Configuration
 
 Choose the strategy per model in `~/.pi/agent/settings.json` (or project `.pi/settings.json`):
@@ -72,6 +76,14 @@ node .agents/skills/verify-compaction/probe-claude-policy.mjs unsupported .pi/ps
 ```
 
 Run probes serially. They use synthetic public tool results and a 75K threshold on the registered 1M `claude-haiku-5-5` model. The `enough` probe requires the immediate requested answer after cleanup and checks exact tool counts. The `multistep` probe also requires a remaining tool step. Both fork the saved session and resume it in the same process and in a new Pi process. The `unsupported` mode accepts a pristine Bridge path and adds public prompt padding to reach the threshold. It checks an absent capability reply, no context edits, and a threshold summary. Handler tests separately prove that missing capability blocks an otherwise eligible cleanup. The `codex` probe uses public words without tools and checks a native encrypted checkpoint plus the next turn. The `restore` probe checks a public resource word absent from both the summary and retained tail. Each run writes its RPC log, persisted sessions, provider log when available, and assertions under the temporary `claude-policy` directory.
+
+## Claude Bridge maintenance
+
+The cleanup capability depends on a Claude Bridge that answers `claude-bridge:context-edit-support`. `.pi/pstack/bridge` is an external checkout patched for these tests. It is not a published or dependency-managed fork of `pi-claude-bridge`, and this package does not depend on it.
+
+- `npm` updates of the installed Bridge do not merge the local patch. A Bridge without the capability reply leaves cleanup off and uses summary compaction.
+- If you activate the local path instead of the npm package, future upstream updates require an explicit rebase and a re-run of its tests and the probes above. Nothing here activates it globally.
+- Prefer a verified upstream Bridge release that provides the capability over carrying a permanent implicit fork. Check the release's changelog and run the `enough` and `multistep` probes against that release. Run `unsupported` against a stock version without the capability. This change did not check whether any upstream release provides it.
 
 ## Install (local)
 

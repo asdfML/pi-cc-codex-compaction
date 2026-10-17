@@ -151,7 +151,6 @@ export function trimToolOutputs(input: Item[], instructions: string, tools: unkn
       : { ...item, output: "Output exceeded the available model context and was truncated" };
     total += itemTokens(result[i]) - costs[i];
   }
-  if (total > window) throw new Error("Compaction input exceeds the context window after trimming tool outputs; history preserved");
   return result;
 }
 
