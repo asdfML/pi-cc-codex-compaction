@@ -1,0 +1,34 @@
+{
+  "name": "pi-cc-codex-compaction",
+  "version": "0.1.0",
+  "description": "Claude Code-style compaction for Claude models and Codex-native remote compaction for GPT models in Pi.",
+  "license": "MIT",
+  "type": "module",
+  "author": "Pavel Boldyrev",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "compaction",
+    "claude-code",
+    "codex"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/claude-compaction.ts",
+      "./extensions/claude-context-restore.ts",
+      "./extensions/codex-native-compaction.ts"
+    ]
+  },
+  "files": [
+    "extensions",
+    "prompts"
+  ],
+  "dependencies": {
+    "pi-openai-toolkit": "0.22.1"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
