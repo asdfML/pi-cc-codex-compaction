@@ -27,13 +27,17 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({ path: Type.Literal("public-resource.txt") }),
     async execute() { return { content: [{ type: "text", text: "Public resource word: ORCHID." }], details: undefined }; },
   });
+  const registryKey = Symbol.for("claude-bridge:markRebuildHooks");
+  const bridgeGlobal: typeof globalThis & { [registryKey]?: unknown } = globalThis;
+  if (process.env.CLAUDE_POLICY_MODE === "unsupported") Reflect.deleteProperty(globalThis, registryKey);
   pi.on("session_start", () => pi.setActiveTools(process.env.CLAUDE_POLICY_MODE === "guard"
     ? ["public_refill"] : process.env.CLAUDE_POLICY_MODE === "restore" ? ["read"]
       : process.env.CLAUDE_POLICY_MODE === "multistep" ? ["public_archive", "public_pressure", "public_finish"] : ["public_archive", "public_pressure"]));
   pi.on("context", (event, ctx) => {
     let support: unknown = null;
     pi.events.emit("claude-bridge:context-edit-support", { version: 1, reply: (value: unknown) => { support = value; } });
-    ctx.ui.notify(JSON.stringify({ probe: "policy-context", support, tools: event.messages.flatMap(m => m.role === "toolResult"
+    const registry = bridgeGlobal[registryKey];
+    ctx.ui.notify(JSON.stringify({ probe: "policy-context", support, hooks: registry instanceof Set ? registry.size : null, tools: event.messages.flatMap(m => m.role === "toolResult"
       ? [{ name: m.toolName, length: JSON.stringify(m.content).length, cleared: JSON.stringify(m.content).includes("Older tool output cleared") }] : []) }), "info");
   });
 }

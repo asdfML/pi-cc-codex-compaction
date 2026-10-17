@@ -20,6 +20,7 @@
     ]
   },
   "files": [
+    "GAPS.md",
     "extensions",
     "prompts",
     "src"

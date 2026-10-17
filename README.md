@@ -35,8 +35,10 @@ Choose the strategy per model in `~/.pi/agent/settings.json` (or project `.pi/se
 Claude options (same settings block):
 
 ```json
-{ "pi-cc-codex-compaction": { "claude": { "retainedUserMessages": 5 } } }
+{ "pi-cc-codex-compaction": { "claude": { "retainedUserMessages": 5, "cleanup": true } } }
 ```
+
+- `cleanup` (default `true`): only the boolean `false` stops new staged cleanup. See [GAPS.md](GAPS.md).
 
 - `retainedUserMessages` (default 5): the last N user prompts are appended verbatim to the summary in `<recent-user-messages>` (each capped at ~2k tokens, carried forward across compactions), including prompts Pi keeps verbatim after the summary; `kept="k"` marks those so the next compaction does not list them twice. `0` disables.
 - After compaction, still-running `pi-background-tasks` tasks and active `pi-subagents` async runs are listed for the model (their public event-bus APIs), like Claude Code's post-compact `task_status`.
@@ -48,7 +50,11 @@ Claude options (same settings block):
 
 With a compatible Claude Bridge, automatic compaction first clears eligible older tool outputs at `turn_end`. The source entries stay in session history. Durable `context_edit` entries replace their active content with a short notice. Call IDs and result metadata stay intact.
 
-Cleanup requires the effective `claude` strategy, a physical `claude-bridge` model, valid provider usage, and an affirmative version 1 `claude-bridge:context-edit-support` reply. Installed Bridge 0.9.3 does not provide this contract and safely uses summary compaction without cleanup. Other providers and virtual models also use that fallback.
+Cleanup requires the effective `claude` strategy, a physical `claude-bridge` model, valid provider usage, and `claude.cleanup` not set to `false`. It also needs a way to tell Bridge about committed edits. Either Bridge answers the version 1 `claude-bridge:context-edit-support` query, which this package takes first and never answers for it, or the stock Bridge's private mark-rebuild hooks are present and usable. The private path has no upstream compatibility guarantee, can break on any Bridge update, and is not fail-closed. Read [GAPS.md](GAPS.md) before relying on it. Without either path, the model uses summary compaction without cleanup. Other providers and virtual models also use that fallback.
+
+Cleared outputs are replaced by a short notice. On the private path, a request that synchronizes committed edits also gets one transient user message after its final tool result, telling the model that the host rewrote active context, not the task, so it should continue without repeating completed calls. This is request-local. It is not saved to Pi's session, is skipped when the last message is a real user or assistant message, and may stay in Bridge's own mirror until its next rebuild. Whether it makes Bridge continue unfinished work is checked by the `enough` and `multistep` probes, not assumed. See [GAPS.md](GAPS.md).
+
+To stop new cleanup without removing the package, set `"claude": { "cleanup": false }` and reload Pi. Only the boolean `false` disables it. Summaries, the refill guard, restore, and synchronization of edits that are already committed stay on.
 
 Local policy constants are not upstream Claude Code constants:
 
@@ -63,27 +69,21 @@ Three successful threshold summaries with at most one successful assistant respo
 
 A resumed or imported session can already exceed threshold before any `turn_end`. Pi can summarize it during preflight. This extension does not promise sweep-first behavior on that path. If the guard fires during preflight, Pi still stores the new user prompt but aborts its execution. Manual `/compact` clears the streak so work can continue.
 
-The local verification dependency is `.pi/pstack/bridge`, with durable context-edit synchronization, its capability reply, and unfinished-task continuation after a rebuild. This checkout is not installed globally. The reusable RPC probe accepts its path explicitly:
+The reusable RPC probe takes an optional Bridge package or checkout path. Without one it uses `PI_CLAUDE_BRIDGE`, then the npm-installed `pi-claude-bridge` under `~/.pi/agent/npm/node_modules`:
 
 ```bash
-node .agents/skills/verify-compaction/probe-claude-policy.mjs enough .pi/pstack/bridge
-node .agents/skills/verify-compaction/probe-claude-policy.mjs multistep .pi/pstack/bridge
-node .agents/skills/verify-compaction/probe-claude-policy.mjs insufficient .pi/pstack/bridge
-node .agents/skills/verify-compaction/probe-claude-policy.mjs guard .pi/pstack/bridge
-node .agents/skills/verify-compaction/probe-claude-policy.mjs codex .pi/pstack/bridge
-node .agents/skills/verify-compaction/probe-claude-policy.mjs restore .pi/pstack/bridge
-node .agents/skills/verify-compaction/probe-claude-policy.mjs unsupported .pi/pstack/bridge-baseline
+for mode in enough multistep insufficient unsupported guard codex restore; do
+  node .agents/skills/verify-compaction/probe-claude-policy.mjs $mode
+done
 ```
 
-Run probes serially. They use synthetic public tool results and a 75K threshold on the registered 1M `claude-haiku-5-5` model. The `enough` probe requires the immediate requested answer after cleanup and checks exact tool counts. The `multistep` probe also requires a remaining tool step. Both fork the saved session and resume it in the same process and in a new Pi process. The `unsupported` mode accepts a pristine Bridge path and adds public prompt padding to reach the threshold. It checks an absent capability reply, no context edits, and a threshold summary. Handler tests separately prove that missing capability blocks an otherwise eligible cleanup. The `codex` probe uses public words without tools and checks a native encrypted checkpoint plus the next turn. The `restore` probe checks a public resource word absent from both the summary and retained tail. Each run writes its RPC log, persisted sessions, provider log when available, and assertions under the temporary `claude-policy` directory.
+Run probes serially. They use synthetic public tool results and a 75K threshold on the registered 1M `claude-haiku-5-5` model. Each result records the Bridge `package.json` version, `gitHead` when the metadata has one, the SHA-256 of `src/index.ts`, and a git revision only when the path is itself the root of a git checkout. It also records digests of the production sources and whether cleanup ran through a public reply or the private hooks. The `enough` probe requires the immediate requested answer after cleanup and checks exact tool counts. The `multistep` probe also requires a remaining tool step. Both fork the saved session and resume it in the same process and in a new Pi process. With stock Bridge the native capability reply is null and the private hooks must be present. The probe asserts that and that this package never sent a reply of its own.
+
+The `unsupported` mode hides the private registry inside the probe's own Pi process after Bridge loads, without editing any installed file. That simulates a Bridge update that removes or renames the hooks. It adds public prompt padding to reach the threshold, and checks an absent capability reply, no context edits, and a threshold summary. The padding does not itself prove the eligible-cleanup gate. Handler and unit tests separately prove that a missing registry blocks an otherwise eligible cleanup. The `codex` probe uses public words without tools and checks a native encrypted checkpoint plus the next turn. The `restore` probe checks a public resource word absent from both the summary and retained tail. Each run writes its RPC log, persisted sessions, provider log when available, and assertions under the temporary `claude-policy` directory.
 
 ## Claude Bridge maintenance
 
-The cleanup capability depends on a Claude Bridge that answers `claude-bridge:context-edit-support`. `.pi/pstack/bridge` is an external checkout patched for these tests. It is not a published or dependency-managed fork of `pi-claude-bridge`, and this package does not depend on it.
-
-- `npm` updates of the installed Bridge do not merge the local patch. A Bridge without the capability reply leaves cleanup off and uses summary compaction.
-- If you activate the local path instead of the npm package, future upstream updates require an explicit rebase and a re-run of its tests and the probes above. Nothing here activates it globally.
-- Prefer a verified upstream Bridge release that provides the capability over carrying a permanent implicit fork. Check the release's changelog and run the `enough` and `multistep` probes against that release. Run `unsupported` against a stock version without the capability. This change did not check whether any upstream release provides it.
+Stock Bridge 0.9.3 is the target. This package does not patch, install or depend on any Bridge fork. Cleanup there runs through private Bridge hooks that are not a public API. Every Bridge update needs the checks listed in [GAPS.md](GAPS.md) before cleanup can be trusted again. If a future Bridge answers `claude-bridge:context-edit-support`, that public path takes precedence over the private one.
 
 ## Install (local)
 

@@ -2,12 +2,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const [mode = "enough", bridge = process.env.PI_CLAUDE_BRIDGE] = process.argv.slice(2);
-if (!["enough", "multistep", "unsupported", "insufficient", "guard", "codex", "restore"].includes(mode) || !bridge) throw new Error("Use enough|multistep|unsupported|insufficient|guard|codex|restore and an explicit Bridge checkout path");
+const [mode = "enough", bridge = process.env.PI_CLAUDE_BRIDGE ?? join(homedir(), ".pi/agent/npm/node_modules/pi-claude-bridge")] = process.argv.slice(2);
+if (!["enough", "multistep", "unsupported", "insufficient", "guard", "codex", "restore"].includes(mode)) throw new Error("Use enough|multistep|unsupported|insufficient|guard|codex|restore and an optional Bridge package or checkout path");
+if (!existsSync(join(resolve(bridge), "src/index.ts"))) throw new Error(`No Bridge src/index.ts under ${resolve(bridge)}`);
 const cleanupExpected = mode === "enough" || mode === "multistep";
 const model = mode === "codex" ? "openai-codex/gpt-6-astra" : "claude-bridge/claude-haiku-5-5";
 const dir = join(tmpdir(), "claude-policy", `${Date.now()}-${mode}`);
@@ -16,7 +17,7 @@ mkdirSync(join(cwd, ".pi"), { recursive: true });
 mkdirSync(sessions);
 writeFileSync(join(cwd, "AGENTS.md"), "# Public synthetic probe\nUse only the registered synthetic tools. No real file or network access.\n");
 if (mode === "restore") writeFileSync(join(cwd, "public-resource.txt"), "Public resource word: ORCHID.\n");
-writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ compaction: { enabled: true, modelOverrides: {
+writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ "pi-cc-codex-compaction": { claude: { cleanup: true } }, compaction: { enabled: true, modelOverrides: {
   "claude-bridge/claude-haiku-5-5": { reserveTokens: 925_000, keepRecentTokens: 1 },
   "openai-codex/gpt-6-astra": { keepRecentTokens: 1 },
 } } }));
@@ -29,7 +30,7 @@ const launch = () => spawn("pi", ["--mode", "rpc", "--model", model, "--session-
   cwd, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CLAUDE_POLICY_MODE: mode,
     CLAUDE_BRIDGE_DEBUG: "1", CLAUDE_BRIDGE_DEBUG_PATH: join(dir, "bridge.log") },
 });
-let child = launch();
+let child;
 let buffer = "", sequence = 0, exited = false;
 const waiters = new Set(), records = [];
 function attach() {
@@ -51,7 +52,6 @@ function attach() {
     for (const waiter of waiters) waiter.reject(new Error(`Pi exited ${code}`));
   });
 }
-attach();
 async function stop() {
   child.stdin.end();
   const killer = setTimeout(() => child.kill("SIGKILL"), 5000);
@@ -88,12 +88,25 @@ async function prompt(message, allowAbort = false) {
 }
 const sourceFiles = [import.meta.filename, resolve(import.meta.dirname, "claude-policy-fixture.ts"),
   ...["extensions", "src", "prompts"].flatMap(folder => readdirSync(join(repo, folder)).map(file => join(repo, folder, file))),
-  join(resolve(bridge), "src/index.ts"), join(resolve(bridge), "package-lock.json")];
+  join(resolve(bridge), "src/index.ts"), ...["package.json", "package-lock.json"].map(f => join(resolve(bridge), f)).filter(existsSync)];
+const git = (cwd, ...args) => { try { return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return undefined; } };
+const packagePath = join(resolve(bridge), "package.json");
+let bridgePackage = {};
+try {
+  if (existsSync(packagePath)) bridgePackage = JSON.parse(readFileSync(packagePath, "utf8"));
+} catch (error) {
+  throw new Error(`Cannot read Bridge package metadata at ${packagePath}`, { cause: error });
+}
+const ownCheckout = git(resolve(bridge), "rev-parse", "--show-toplevel") === realpathSync(resolve(bridge));
 const result = { mode, model, bridge: resolve(bridge), dir, answers: [],
-  revision: execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim(),
-  bridgeRevision: execFileSync("git", ["rev-parse", "HEAD"], { cwd: resolve(bridge), encoding: "utf8" }).trim(),
+  revision: git(repo, "rev-parse", "HEAD"),
+  bridgeIdentity: { name: bridgePackage.name, version: bridgePackage.version, gitHead: bridgePackage.gitHead,
+    indexSha256: createHash("sha256").update(readFileSync(join(resolve(bridge), "src/index.ts"))).digest("hex"),
+    gitRevision: ownCheckout ? git(resolve(bridge), "rev-parse", "HEAD") : undefined },
   sourceDigests: Object.fromEntries(sourceFiles.map(path => [path, createHash("sha256").update(readFileSync(path)).digest("hex")])),
 };
+child = launch();
+attach();
 try {
   if (mode === "codex") {
     result.answers.push(await prompt("Remember the public word MARIGOLD and public color teal. Do not use tools or access any files. Reply only READY."));
@@ -130,6 +143,7 @@ try {
     let continuationRequest = "Call public_pressure exactly once. Reply only DONE. Do not quote either tool's output.";
     if (mode === "multistep") continuationRequest = "Call public_pressure exactly once. After receiving its result, call public_finish exactly once in a separate response. Then reply only DONE. Do not quote tool output.";
     if (mode === "unsupported") continuationRequest = "Public synthetic padding, not a task:\n" + "public padding ".repeat(30_000) + "\n" + continuationRequest;
+    result.continuationRequest = continuationRequest;
     result.answers.push(await prompt(continuationRequest));
     result.answers.push(await prompt(cleanupExpected
       ? "Do not call tools. Inspect the public_archive tool result in your context. If it says older tool output was cleared, reply only CLEARED. Otherwise reply only PRESENT."
@@ -170,10 +184,17 @@ const entries = [...new Map(rawEntries.map(e => [e.id, e])).values()];
 result.edits = entries.filter(e => e.type === "context_edit");
 result.compactions = entries.filter(e => e.type === "compaction");
 result.notifications = records.filter(r => r.type === "extension_ui_request" && r.method === "notify").map(r => r.message);
-result.capabilities = result.notifications.flatMap(message => {
-  try { const value = JSON.parse(message); return value.probe === "policy-context" ? [value.support] : []; }
+const contextNotes = result.notifications.flatMap(message => {
+  try { const value = JSON.parse(message); return value.probe === "policy-context" ? [value] : []; }
   catch { return []; }
 });
+result.capabilities = contextNotes.map(note => note.support);
+result.privateHooks = contextNotes.map(note => note.hooks);
+const nativeCapability = result.capabilities.length > 0 && result.capabilities.every(value => value?.version === 1 && value.provider === "claude-bridge");
+const noNativeCapability = result.capabilities.length > 0 && result.capabilities.every(value => value === null);
+result.cleanupSupport = nativeCapability ? "public"
+  : noNativeCapability && result.privateHooks.every(count => count > 0) ? "private"
+    : noNativeCapability && result.privateHooks.every(count => count === null) ? "none" : "inconsistent";
 result.compactionEvents = records.filter(r => r.type === "compaction_start" || r.type === "compaction_end");
 const bridgeLog = existsSync(join(dir, "bridge.log")) ? readFileSync(join(dir, "bridge.log"), "utf8") : "";
 try {
@@ -199,8 +220,25 @@ try {
     assert.match(result.answers[2], /ORCHID/);
     assert.ok(result.notifications.some(n => n.includes("1 files/references")));
   } else if (cleanupExpected) {
-    assert.ok(result.capabilities.length > 0 && result.capabilities.every(value => value?.version === 1 && value.provider === "claude-bridge"));
+    assert.ok(result.cleanupSupport === "public" || result.cleanupSupport === "private",
+      `cleanup needs a native capability reply or the private hooks, saw ${result.cleanupSupport}`);
+    if (result.cleanupSupport === "private") {
+      assert.ok(result.capabilities.every(value => value === null), "the private adapter must not answer the public capability query");
+      const markAt = bridgeLog.indexOf("pi-cc-codex-compaction:context-edit: marking needsRebuild");
+      const rebuildAt = bridgeLog.indexOf("syncResult: path=rebuild", markAt);
+      const promptAt = bridgeLog.indexOf("prompt=Continue the unfinished user request", rebuildAt);
+      assert.ok(markAt >= 0 && rebuildAt > markAt && promptAt > rebuildAt,
+        "Bridge must mark, rebuild, then dispatch the transient continuation prompt");
+      assert.ok(!bridgeLog.includes("provider: continuing the turn after a rewritten history"),
+        "private cleanup must bypass Bridge's misleading summary continuation prompt");
+    }
     assert.equal(result.answers[1].trim(), "DONE", "cleanup must finish the pending user task");
+    const sessionUsers = readFileSync(result.sessionFile, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(e => e.type === "message" && e.message.role === "user");
+    assert.equal(sessionUsers.filter(e => JSON.stringify(e.message.content).includes(result.continuationRequest)).length, 1,
+      "the original user request must appear once in the saved Pi history");
+    assert.ok(!rawEntries.some(e => JSON.stringify(e).includes("Continue the unfinished user request in the preceding conversation")),
+      "the transient continuation instruction must not be persisted by Pi");
     const completedTools = entries.filter(e => e.type === "message" && e.message.role === "toolResult").map(e => e.message.toolName);
     assert.deepEqual(completedTools, mode === "multistep"
       ? ["public_archive", "public_pressure", "public_finish"] : ["public_archive", "public_pressure"], "completed tools must not replay");
@@ -244,7 +282,7 @@ try {
     result.refillCalls = toolCalls.length;
   } else {
     if (mode === "unsupported") {
-      assert.ok(result.capabilities.length > 0 && result.capabilities.every(value => value === null), "unsupported probe requires an absent capability response");
+      assert.equal(result.cleanupSupport, "none", "unsupported probe requires an absent capability reply and a hidden private registry");
       const archive = entries.find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolName === "public_archive");
       assert.ok(archive?.message.content[0].text.length >= 160_000, "unsupported probe must use the sufficient-reclaim workload");
     }
