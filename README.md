@@ -28,6 +28,16 @@ Choose the strategy per model in `~/.pi/agent/settings.json` (or project `.pi/se
 - Without the setting, the defaults are `claude-bridge/*` → `claude` and `openai-codex/*` → `codex`.
 - `codex` needs an `openai-codex-responses` model with Remote V2 access; otherwise compaction is cancelled and history is kept.
 
+Claude options (same settings block):
+
+```json
+{ "pi-cc-codex-compaction": { "claude": { "retainedUserMessages": 5 } } }
+```
+
+- `retainedUserMessages` (default 5): the last N user prompts are appended verbatim to the summary in `<recent-user-messages>` (each capped at ~2k tokens, carried forward across compactions). `0` disables.
+- The summarizer sees full tool results (Claude Code behaviour). If the history cannot fit the model window, it falls back to Pi's serializer, which cuts each tool result to 2,000 characters.
+- How much recent history stays verbatim is Pi's `compaction.keepRecentTokens` (per model via `compaction.modelOverrides`). Claude Code's full compact keeps almost nothing; ~8000 keeps roughly the last exchange.
+
 ## Install (local)
 
 ```bash

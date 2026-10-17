@@ -4,6 +4,9 @@ import {
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { strategyOf } from "../src/strategy.ts";
+import { formatUserMessages, recentUserMessages, serializeFull } from "../src/transcript.ts";
+
+const MAX_SUMMARY_TOKENS = 8192;
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_before_compact", async (event, ctx) => {
@@ -15,23 +18,28 @@ export default function (pi: ExtensionAPI) {
     try {
       const systemPrompt = (await readFile(new URL("../prompts/claude-compaction-prompt.md", import.meta.url), "utf8")).trim();
       if (!systemPrompt) throw new Error("Claude compaction prompt is empty");
-      const transcript = {
+      const older = convertToLlm(p.messagesToSummarize), prefix = convertToLlm(p.turnPrefixMessages);
+      const build = (serialize: typeof serializeFull) => JSON.stringify({
         previousSummary: p.previousSummary ?? null,
-        olderConversation: serializeConversation(convertToLlm(p.messagesToSummarize)),
-        splitTurnPrefix: serializeConversation(convertToLlm(p.turnPrefixMessages)),
+        olderConversation: serialize(older),
+        splitTurnPrefix: serialize(prefix),
         isSplitTurn: p.isSplitTurn,
-      };
-      ctx.ui.notify(`Claude compaction: ${model.id}, custom continuation prompt`, "info");
+      });
+      // Full tool results like Claude Code; Pi's truncating serializer only when that cannot fit.
+      const budget = (model.contextWindow - MAX_SUMMARY_TOKENS - 10_000) * 4 - systemPrompt.length;
+      let transcript = build(serializeFull), mode = "full tool results";
+      if (transcript.length > budget) { transcript = build(serializeConversation); mode = "truncated tool results"; }
+      ctx.ui.notify(`Claude compaction: ${model.id}, ${mode}`, "info");
       const response = await ctx.modelRegistry.complete(model, {
         systemPrompt,
         messages: [{
           role: "user", timestamp: Date.now(),
           content: [{ type: "text", text:
-            `Summarize this historical evidence:\n${JSON.stringify(transcript)}\n\n` +
+            `Summarize this historical evidence:\n${transcript}\n\n` +
             `Additional compaction focus: ${event.customInstructions || "none"}` }],
         }],
       }, {
-        signal, maxTokens: 8192, reasoning: ctx.thinkingLevel,
+        signal, maxTokens: MAX_SUMMARY_TOKENS, reasoning: ctx.thinkingLevel,
         // The bridge routes this marker to an isolated, tool-free summary query.
         cacheRetention: "none", sessionId: ctx.sessionManager.getSessionId(),
       });
@@ -41,6 +49,9 @@ export default function (pi: ExtensionAPI) {
       }
       let summary = response.content.filter(c => c.type === "text").map(c => c.text).join("\n").trim();
       if (!summary) throw new Error("Claude returned an empty summary");
+      const keepUsers = (pi.getSettings() as Record<string, any>)["pi-cc-codex-compaction"]?.claude?.retainedUserMessages;
+      summary += formatUserMessages(recentUserMessages(p.previousSummary, [...older, ...prefix],
+        Number.isInteger(keepUsers) ? keepUsers : 5));
 
       // Preserve Pi's file-operation metadata across subsequent compactions.
       const modified = new Set([...p.fileOps.edited, ...p.fileOps.written]);
