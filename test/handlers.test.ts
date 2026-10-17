@@ -162,6 +162,78 @@ test("cleanup gates provider support, settings and chained drafts against the ho
   }
 });
 
+test("private Bridge hooks gate cleanup, mark committed edits only, and survive opt-out or strategy changes", { skip }, async () => {
+  const registry = Symbol.for("claude-bridge:markRebuildHooks");
+  const had = Object.hasOwn(globalThis, registry), saved = Reflect.get(globalThis, registry);
+  try {
+    const { core, claude } = await load();
+    const marks: unknown[][] = [];
+    Reflect.set(globalThis, registry, new Set([(...args: unknown[]) => { marks.push(args); }]));
+    const assistant = (content: any[]) => ({ role: "assistant", content, provider: "claude-bridge", model: "test",
+      api: "anthropic-messages", stopReason: "stop", timestamp: 0,
+      usage: { input: 190_000, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 190_001 } });
+    const branch = chain([
+      entry("call", assistant([{ type: "toolCall", id: "r", name: "read", arguments: { path: "ordinary.txt" } }])),
+      entry("result", { role: "toolResult", toolCallId: "r", toolName: "read", content: [{ type: "text", text: "public ".repeat(40_000) }], timestamp: 0 }),
+      entry("observed", assistant([])), entry("current", assistant([])),
+    ]);
+    const h = host(branch);
+    let aborted = 0;
+    const ctx = { ...h.ctx, abort: () => { aborted++; } };
+    claude.default(h.pi);
+    const projected = core.buildSessionProjection(branch);
+    const event = { entries: [], messageEntryId: "current", outcome: "completed", message: branch.at(-1).message, toolResults: [],
+      context: { contextEntries: projected.entries, contextMessages: projected.messages, pendingMessages: [] } };
+
+    const plan = await h.handlers.turn_end(event, ctx);
+    assert.equal(plan.entries.length, 1, "the private registry makes an otherwise eligible cleanup possible");
+    await h.handlers.context({ messages: [] }, ctx);
+    assert.deepEqual(marks, [], "planned drafts that are not on the branch are not marked");
+
+    h.pi.getSettings = () => ({ "pi-cc-codex-compaction": { claude: { cleanup: false } } });
+    assert.equal(await h.handlers.turn_end(event, ctx), undefined, "explicit false disables new cleanup");
+    for (const cleanup of ["false", 0, null]) {
+      h.pi.getSettings = () => ({ "pi-cc-codex-compaction": { claude: { cleanup } } });
+      assert.equal((await h.handlers.turn_end(event, ctx)).entries.length, 1, `${JSON.stringify(cleanup)} is not an opt-out`);
+    }
+
+    branch.push({ type: "context_edit", id: "edit", parentId: "current", timestamp: "", targetId: "result", replacement: plan.entries[0].replacement });
+    await h.handlers.context({ messages: [] }, ctx);
+    await h.handlers.context({ messages: [] }, ctx);
+    assert.deepEqual(marks.map(m => m[0]), ["s"], "the committed edit is marked once for the owning session");
+
+    h.pi.getSettings = () => ({ "pi-cc-codex-compaction": { strategies: { "claude-bridge/*": "pi" }, claude: { cleanup: false } } });
+    const fresh = host(branch);
+    fresh.pi.getSettings = h.pi.getSettings;
+    claude.default(fresh.pi);
+    const tool = { role: "toolResult", toolCallId: "r", toolName: "read", content: [], isError: false, timestamp: 0 };
+    const messages = [user("task"), tool];
+    const continued = await fresh.handlers.context({ messages }, { ...fresh.ctx, abort: () => { aborted++; } });
+    assert.equal(marks.length, 2, "already committed edits synchronize despite opt-out and a changed strategy");
+    assert.deepEqual(continued.messages.slice(0, 2), messages);
+    assert.equal(continued.messages.length, 3, "one transient continuation after the marked tool-result tail");
+    assert.equal(continued.messages[2].role, "user");
+    assert.equal(messages.length, 2, "the event's own array is not mutated");
+    const retried = await fresh.handlers.context({ messages }, { ...fresh.ctx, abort: () => { aborted++; } });
+    assert.deepEqual(retried.messages, continued.messages);
+    assert.equal(marks.length, 2);
+    assert.equal(await fresh.handlers.context({ messages: [user("task"), tool, user("steer")] }, { ...fresh.ctx, abort: () => { aborted++; } }), undefined);
+
+    const codex = host(branch);
+    codex.ctx.model = { provider: "openai-codex", id: "gpt-6-astra", api: "openai-codex-responses", contextWindow: 100 } as typeof codex.ctx.model;
+    claude.default(codex.pi);
+    await codex.handlers.context({ messages: [] }, { ...codex.ctx, abort: () => { aborted++; } });
+    assert.equal(marks.length, 2, "Codex sessions never reach Bridge hooks");
+
+    await fresh.handlers.session_shutdown({ type: "session_shutdown", reason: "quit" });
+    await fresh.handlers.context({ messages: [] }, { ...fresh.ctx, abort: () => { aborted++; } });
+    assert.equal(marks.length, 3, "shutdown clears owned acknowledgements");
+    assert.equal(aborted, 0);
+  } finally {
+    if (had) Reflect.set(globalThis, registry, saved); else Reflect.deleteProperty(globalThis, registry);
+  }
+});
+
 test("refill guard aborts threshold continuation but allows manual and overflow summaries", { skip }, async () => {
   const { claude } = await load();
   const branch = chain([entry("tail", user("tail")), ...[0, 1, 2].map(n => ({ ...checkpoint(), id: `c${n}`,

@@ -6,24 +6,27 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { strategyOf } from "../src/strategy.ts";
 import { formatUserMessages, recentUserMessages, serializeFull, userPrompts } from "../src/transcript.ts";
-import { planClaudeCleanup } from "../src/claude-cleanup.ts";
+import { cleanupEnabled, planClaudeCleanup } from "../src/claude-cleanup.ts";
+import { createBridgeSync } from "../src/bridge-sync.ts";
 import { immediateRefillCount, REFILL_LIMIT, type ClaudeCompactionTrigger } from "../src/claude-refill.ts";
 
 const MAX_SUMMARY_TOKENS = 8192;
 
 export default function (pi: ExtensionAPI) {
+  const bridge = createBridgeSync(pi);
+  pi.on("context", (event, ctx) => {
+    const messages = bridge.synchronize(ctx, event.messages);
+    return messages && { messages };
+  });
+  pi.on("session_shutdown", () => { bridge.clear(); });
+
   pi.on("turn_end", (event, ctx) => {
     const model = ctx.model;
     if (!model || model.api === "pi-virtual" || model.provider !== "claude-bridge"
-      || strategyOf(pi, ctx) !== "claude" || event.outcome !== "completed") return;
+      || strategyOf(pi, ctx) !== "claude" || !cleanupEnabled(pi.getSettings()) || event.outcome !== "completed") return;
     const settings = SettingsManager.inMemory(pi.getSettings()).getCompactionSettings(model);
     if (!settings.enabled || event.entries.some(e => e.type !== "custom")) return;
-    let supported = false;
-    pi.events.emit("claude-bridge:context-edit-support", { version: 1, reply: (value: unknown) => {
-      if (value && typeof value === "object" && "version" in value && "provider" in value)
-        supported = value.version === 1 && value.provider === "claude-bridge";
-    } });
-    if (!supported) return;
+    if (!bridge.canClean(ctx)) return;
     const message = event.message;
     if (message.role !== "assistant" || message.provider !== model.provider || message.model !== model.id
       || !message.usage || !["stop", "toolUse"].includes(message.stopReason)) return;

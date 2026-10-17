@@ -4,6 +4,15 @@ export const CLEANUP_HEADROOM = 8192;
 export const RECENT_OBSERVATIONS = 2;
 export const CLEANUP_MARKER = "[Older tool output cleared from active context. Original evidence remains in session history.]";
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+/** Only an explicit boolean `false` under `pi-cc-codex-compaction.claude.cleanup` opts out. */
+export function cleanupEnabled(settings: unknown): boolean {
+  const config = isRecord(settings) ? settings["pi-cc-codex-compaction"] : undefined;
+  const claude = isRecord(config) ? config.claude : undefined;
+  return !(isRecord(claude) && claude.cleanup === false);
+}
+
 export type CleanupInput = {
   branch: SessionEntry[];
   projected: ProjectedSessionEntry[];
