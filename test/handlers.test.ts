@@ -35,7 +35,7 @@ const checkpoint = (details: object = {}) => ({ type: "compaction", id: "c", sum
 function host(branch: any[], complete = async (..._: any[]) => ({ stopReason: "stop", content: [{ type: "text", text: "<summary>ok</summary>" }] })) {
   const handlers: Record<string, Function> = {}, notes: string[] = [];
   const pi = { on: (n: string, f: Function) => { handlers[n] = f; }, getSettings: () => ({}), getCommands: () => [],
-    events: { on: () => () => {}, emit() {} } };
+    getAllTools: () => [], events: { on: () => () => {}, emit(..._args: any[]) {} } };
   const ctx = { model: { provider: "claude-bridge", id: "test", contextWindow: 200_000 }, cwd: tmpdir(),
     ui: { notify: (m: string) => notes.push(m) }, getSystemPrompt: () => "system",
     sessionManager: { getBranch: () => branch, getSessionId: () => "s" }, modelRegistry: { complete } };
@@ -57,6 +57,28 @@ test("restore does not bring back a read excluded by context_edit", { skip }, as
   restore.default(h.pi);
   const result = await h.handlers.context_with_system({ messages: core.buildSessionProjection(branch).messages }, h.ctx);
   assert.ok(!JSON.stringify(result?.messages ?? []).includes("OMITTED_CONTENT"));
+});
+
+test("restore invalidates cached resources after an edit and on branch rollback", { skip }, async () => {
+  const { core, restore } = await load();
+  const path = join(await mkdtemp(join(tmpdir(), "restore-edit-")), "public.txt");
+  await writeFile(path, "PUBLIC_ARCHIVE");
+  const branch = chain([
+    entry("call", { role: "assistant", content: [{ type: "toolCall", id: "r1", name: "read", arguments: { path } }], timestamp: 0 }),
+    entry("result", { role: "toolResult", toolCallId: "r1", toolName: "read", content: [{ type: "text", text: "PUBLIC_ARCHIVE" }], timestamp: 0 }),
+    entry("tail", user("tail")), checkpoint(),
+  ]);
+  const h = host(branch);
+  restore.default(h.pi);
+  const first = await h.handlers.context_with_system({ messages: core.buildSessionProjection(branch).messages }, h.ctx);
+  assert.match(JSON.stringify(first), /PUBLIC_ARCHIVE/);
+  branch.push({ type: "context_edit", id: "edit", parentId: "c", timestamp: "", targetId: "result", replacement: null });
+  const edited = await h.handlers.context_with_system({ messages: first.messages }, h.ctx);
+  assert.ok(!JSON.stringify(edited).includes("PUBLIC_ARCHIVE"));
+  assert.ok(!JSON.stringify(core.buildSessionProjection(branch).messages).includes("Resources reloaded"));
+  branch.pop();
+  const forked = await h.handlers.context_with_system({ messages: core.buildSessionProjection(branch).messages }, h.ctx);
+  assert.match(JSON.stringify(forked), /PUBLIC_ARCHIVE/);
 });
 
 test("file lists carry over from the previous Claude checkpoint", { skip }, async () => {
@@ -86,6 +108,84 @@ test("oversized history is cut to the window and prompt-too-long is retried with
   assert.deepEqual(r, { cancel: true });
   assert.equal(sizes.length, 3);
   assert.ok(sizes[0] < (200_000 - 8_192 - 10_000) * 4 && sizes[1] < sizes[0] && sizes[2] < sizes[1], String(sizes));
+});
+
+test("cleanup gates provider support, settings and chained drafts against the host", { skip }, async () => {
+  const { core, claude } = await load();
+  const assistant = (content: any[], input = 190_000) => ({ role: "assistant", content, provider: "claude-bridge", model: "test",
+    api: "anthropic-messages", stopReason: "stop", timestamp: 0,
+    usage: { input, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: input + 1 } });
+  const branch = chain([
+    entry("call", assistant([{ type: "toolCall", id: "r", name: "read", arguments: { path: "ordinary.txt" } }])),
+    entry("result", { role: "toolResult", toolCallId: "r", toolName: "read", content: [{ type: "text", text: "public ".repeat(40_000) }], timestamp: 0 }),
+    entry("observed", assistant([])), entry("current", assistant([])),
+  ]);
+  const h = host(branch);
+  claude.default(h.pi);
+  const projected = core.buildSessionProjection(branch);
+  const event = { entries: [{ type: "custom", customType: "earlier", data: 1 }], messageEntryId: "current", outcome: "completed",
+    message: branch.at(-1).message, toolResults: [], context: { contextEntries: projected.entries, contextMessages: projected.messages, pendingMessages: [] } };
+  assert.equal(await h.handlers.turn_end(event, h.ctx), undefined);
+  h.pi.events.emit = (_name: string, query: any) => query.reply({ version: 2, provider: "claude-bridge" });
+  assert.equal(await h.handlers.turn_end(event, h.ctx), undefined);
+  h.pi.events.emit = (_name: string, query: any) => query.reply({ version: 1, provider: "claude-bridge" });
+  const replacement = await h.handlers.turn_end(event, h.ctx);
+  assert.equal(replacement.entries.length, 2);
+  assert.deepEqual(replacement.entries[0], event.entries[0]);
+  assert.equal(replacement.entries[1].targetId, "result");
+  assert.equal(await h.handlers.turn_end({ ...event, entries: replacement.entries }, h.ctx), undefined);
+  assert.equal(await h.handlers.turn_end({ ...event, entries: [{ type: "custom_message", customType: "other", content: "new context", display: false }] }, h.ctx), undefined);
+  assert.equal(await h.handlers.turn_end({ ...event, context: { ...event.context, pendingMessages: [user("queued ".repeat(40_000))] } }, h.ctx), undefined);
+  for (const input of [0, Number.NaN, 260_000]) {
+    const message = { ...event.message, usage: { ...event.message.usage, input, output: 0, totalTokens: input } };
+    assert.equal(await h.handlers.turn_end({ ...event, message }, h.ctx), undefined,
+      "invalid usage or restored request context beyond available reclaim must preserve evidence");
+  }
+  h.pi.getSettings = () => ({ "pi-cc-codex-compaction": { strategies: { "claude-bridge/*": "pi" } } });
+  assert.equal(await h.handlers.turn_end(event, h.ctx), undefined);
+  for (const settings of [
+    { compaction: { enabled: false } },
+    { compaction: { reserveTokens: 1000 } },
+    { compaction: { reserveTokens: 100_000, modelOverrides: { "claude-bridge/test": { reserveTokens: 1000 } } } },
+  ]) {
+    h.pi.getSettings = () => settings;
+    const resolved = core.SettingsManager.inMemory(settings).getCompactionSettings(h.ctx.model);
+    assert.ok(!resolved.enabled || !core.shouldCompact(190_001, 200_000, resolved));
+    assert.equal(await h.handlers.turn_end(event, h.ctx), undefined);
+  }
+  h.pi.getSettings = () => ({});
+  h.pi.events.emit = () => {};
+  assert.equal(await h.handlers.turn_end(event, h.ctx), undefined, "capability is queried again rather than cached");
+  h.pi.events.emit = (_name: string, query: any) => query.reply({ version: 1, provider: "claude-bridge" });
+  for (const model of [{ ...h.ctx.model, provider: "anthropic" }, { ...h.ctx.model, api: "pi-virtual" }]) {
+    assert.equal(await h.handlers.turn_end(event, { ...h.ctx, model }), undefined);
+  }
+});
+
+test("refill guard aborts threshold continuation but allows manual and overflow summaries", { skip }, async () => {
+  const { claude } = await load();
+  const branch = chain([entry("tail", user("tail")), ...[0, 1, 2].map(n => ({ ...checkpoint(), id: `c${n}`,
+    details: { strategy: "claude-continuation-summary-v1", trigger: { version: 1, reason: "threshold", model: "claude-bridge/test" } } }))]);
+  let summaries = 0, aborted = 0;
+  const h = host(branch, async () => { summaries++; return { stopReason: "stop", content: [{ type: "text", text: "public summary" }] }; });
+  const ctx = { ...h.ctx, abort: () => { aborted++; } };
+  claude.default(h.pi);
+  const event = { branchEntries: branch, signal: new AbortController().signal, reason: "threshold",
+    preparation: { messagesToSummarize: [user("old")], turnPrefixMessages: [], firstKeptEntryId: "tail", tokensBefore: 10,
+      fileOps: { read: new Set(), edited: new Set(), written: new Set() } } };
+  assert.deepEqual(await h.handlers.session_before_compact(event, ctx), { cancel: true });
+  assert.equal(aborted, 1);
+  assert.equal(summaries, 0);
+  for (const reason of ["manual", "overflow"]) {
+    const result = await h.handlers.session_before_compact({ ...event, reason }, ctx);
+    assert.equal(result.compaction.details.trigger.reason, reason);
+    assert.equal(result.compaction.details.trigger.model, "claude-bridge/test");
+  }
+  assert.equal(summaries, 2);
+  assert.equal(aborted, 1);
+  const controller = new AbortController(); controller.abort();
+  assert.deepEqual(await h.handlers.session_before_compact({ ...event, signal: controller.signal }, ctx), { cancel: true });
+  assert.equal(aborted, 1);
 });
 
 test("Codex 0.163.0 checkpoint estimate does not block re-compaction", { skip }, async () => {

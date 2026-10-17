@@ -40,6 +40,37 @@ Claude options (same settings block):
 - The summarizer sees full tool results (Claude Code behaviour). If the history cannot fit the model window, it falls back to Pi's serializer, which cuts each tool result to 2,000 characters; if that still does not fit, the oldest history is dropped (marked in the transcript). A prompt-too-long answer is retried twice with a 20% smaller budget, like Claude Code.
 - How much recent history stays verbatim is Pi's `compaction.keepRecentTokens` (per model via `compaction.modelOverrides`). Claude Code's full compact keeps almost nothing; ~8000 keeps roughly the last exchange.
 
+## Claude staged cleanup
+
+With a compatible Claude Bridge, automatic compaction first clears eligible older tool outputs at `turn_end`. The source entries stay in session history. Durable `context_edit` entries replace their active content with a short notice. Call IDs and result metadata stay intact.
+
+Cleanup requires the effective `claude` strategy, a physical `claude-bridge` model, valid provider usage, and an affirmative version 1 `claude-bridge:context-edit-support` reply. Installed Bridge 0.9.3 does not provide this contract and safely uses summary compaction without cleanup. Other providers and virtual models also use that fallback.
+
+Local policy constants are not upstream Claude Code constants:
+
+- An output needs two later successful assistant observations. Current, unread, failed, previously edited, nested-tool, and non-text outputs stay intact.
+- Eligible tools are `read`, `Read`, `grep`, `find`, `ls`, and tools that declare `readOnlyHint`. Instruction-bearing arguments and outputs, including AGENTS and skill reads, stay intact.
+- Each candidate must reclaim at least 1,024 estimated tokens. Reclaim credit is one token per eight removed characters, half Pi's character estimate.
+- A batch must leave at least 8,192 tokens below the automatic threshold. Otherwise no edits are written, and the summarizer sees the full evidence.
+
+The threshold uses Pi's exact `compaction.enabled`, `reserveTokens`, and model override resolution. Usage includes already-sent restored resources. Cleanup adds pending messages to the larger of that usage plus new tool results and the projected message estimate. It defers cleanup when an earlier boundary handler has proposed context-changing drafts, since those invalidate the usage snapshot. Restored resources are request-local, not part of Pi's persistent projection. Resource caches invalidate when the branch's context-edit watermark changes.
+
+Three successful threshold summaries with at most one successful assistant response between them stop the next automatic threshold continuation. The guard derives its count from branch entries and records the trigger and model in successful checkpoints. A persisted user message, two successful responses, a successful manual or overflow checkpoint, an assistant `aborted` response, or a model change resets the streak. Failed attempts do not count. The stop aborts automatic work and leaves `/compact` available. Explicit overflow still follows Pi's separate bounded recovery path. Virtual models do not use the guard.
+
+A resumed or imported session can already exceed threshold before any `turn_end`. Pi can summarize it during preflight. This extension does not promise sweep-first behavior on that path. Preflight runs before a new user message is persisted, so a stopped session can require `/compact` before another prompt.
+
+The local verification dependency is `.pi/pstack/bridge` at `a9d0eb1657708248c6d7f76eba228ea381bded0e`, with durable context-edit synchronization and its capability reply. This checkout is not installed globally. The reusable RPC probe accepts its path explicitly:
+
+```bash
+node .agents/skills/verify-compaction/probe-claude-policy.mjs enough .pi/pstack/bridge
+node .agents/skills/verify-compaction/probe-claude-policy.mjs insufficient .pi/pstack/bridge
+node .agents/skills/verify-compaction/probe-claude-policy.mjs guard .pi/pstack/bridge
+node .agents/skills/verify-compaction/probe-claude-policy.mjs codex .pi/pstack/bridge
+node .agents/skills/verify-compaction/probe-claude-policy.mjs restore .pi/pstack/bridge
+```
+
+Run probes serially. They use synthetic public tool results and a 75K threshold on the registered 1M `claude-haiku-5-5` model. The `enough` probe also forks and resumes the saved session. The `codex` probe uses public words without tools and checks a native encrypted checkpoint plus the next turn. The `restore` probe checks a public resource word absent from both the summary and retained tail. Each run writes its RPC log, persisted sessions, provider log when available, and assertions under the temporary `claude-policy` directory.
+
 ## Install (local)
 
 ```bash

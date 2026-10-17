@@ -1,20 +1,61 @@
 import { readFile } from "node:fs/promises";
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import {
-  buildSessionProjection, convertToLlm, parseSkillBlock, serializeConversation,
+  buildSessionProjection, calculateContextTokens, convertToLlm, estimateTokens, parseSkillBlock, serializeConversation, SettingsManager,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { strategyOf } from "../src/strategy.ts";
 import { formatUserMessages, recentUserMessages, serializeFull, userPrompts } from "../src/transcript.ts";
+import { planClaudeCleanup } from "../src/claude-cleanup.ts";
+import { immediateRefillCount, REFILL_LIMIT, type ClaudeCompactionTrigger } from "../src/claude-refill.ts";
 
 const MAX_SUMMARY_TOKENS = 8192;
 
 export default function (pi: ExtensionAPI) {
+  pi.on("turn_end", (event, ctx) => {
+    const model = ctx.model;
+    if (!model || model.api === "pi-virtual" || model.provider !== "claude-bridge"
+      || strategyOf(pi, ctx) !== "claude" || event.outcome !== "completed") return;
+    const settings = SettingsManager.inMemory(pi.getSettings()).getCompactionSettings(model);
+    if (!settings.enabled || event.entries.some(e => e.type !== "custom")) return;
+    let supported = false;
+    pi.events.emit("claude-bridge:context-edit-support", { version: 1, reply: (value: unknown) => {
+      if (value && typeof value === "object" && "version" in value && "provider" in value)
+        supported = value.version === 1 && value.provider === "claude-bridge";
+    } });
+    if (!supported) return;
+    const message = event.message;
+    if (message.role !== "assistant" || message.provider !== model.provider || message.model !== model.id
+      || !message.usage || !["stop", "toolUse"].includes(message.stopReason)) return;
+    const used = calculateContextTokens(message.usage);
+    if (!Number.isFinite(used) || used <= 0) return;
+    const projectedTokens = event.context.contextMessages.reduce((n, m) => n + estimateTokens(m), 0);
+    // Usage includes restore's request-local resources. Current tool results arrived after that measurement.
+    const pendingTokens = event.context.pendingMessages.reduce((n, m) => n + estimateTokens(m), 0);
+    const tokens = pendingTokens + Math.max(projectedTokens, used + event.toolResults.reduce((n, m) => n + estimateTokens(m), 0));
+    const readOnlyTools = new Set(["read", "Read", "grep", "find", "ls",
+      ...pi.getAllTools().filter(t => t.annotations?.readOnlyHint === true).map(t => t.name)]);
+    const plan = planClaudeCleanup({ branch: ctx.sessionManager.getBranch(),
+      projected: event.context.contextEntries, drafts: event.entries, currentId: event.messageEntryId,
+      readOnlyTools, tokens, contextWindow: model.contextWindow, reserveTokens: settings.reserveTokens });
+    if (plan.action === "keep") return;
+    ctx.ui.notify(`Claude cleanup cleared ${plan.entries.length} older tool output(s); original evidence remains in session history`, "info");
+    return { entries: [...event.entries, ...plan.entries] };
+  });
+
   pi.on("session_before_compact", async (event, ctx) => {
     const model = ctx.model;
     if (!model || strategyOf(pi, ctx) !== "claude") return;
     const { preparation: p, signal } = event;
     if (signal.aborted) return { cancel: true };
+    const trigger: ClaudeCompactionTrigger = { version: 1, reason: event.reason ?? "manual", model: `${model.provider}/${model.id}` };
+    if (model.api !== "pi-virtual" && event.reason === "threshold"
+      && immediateRefillCount(event.branchEntries, trigger.model) >= REFILL_LIMIT) {
+      ctx.ui.notify("Claude automatic work stopped after repeated immediate context refills. " +
+        "Use /compact to summarize manually, reduce the next tool output, or switch models. Original evidence remains in session history.", "warning");
+      ctx.abort();
+      return { cancel: true };
+    }
 
     try {
       const systemPrompt = (await readFile(new URL("../prompts/claude-compaction-prompt.md", import.meta.url), "utf8")).trim();
@@ -77,11 +118,12 @@ export default function (pi: ExtensionAPI) {
       }
       let summary = response.content.filter(c => c.type === "text").map(c => c.text).join("\n").trim();
       if (!summary) throw new Error("Claude returned an empty summary");
-      const keepUsers = (pi.getSettings() as Record<string, any>)["pi-cc-codex-compaction"]?.claude?.retainedUserMessages;
+      const keepUsers = (pi.getSettings() as { "pi-cc-codex-compaction"?: { claude?: { retainedUserMessages?: number } } })
+        ["pi-cc-codex-compaction"]?.claude?.retainedUserMessages;
       summary += formatUserMessages(recentUserMessages(p.previousSummary,
         userPrompts([...p.messagesToSummarize, ...p.turnPrefixMessages], parseSkillBlock),
         userPrompts(retainedMessages, parseSkillBlock),
-        Number.isInteger(keepUsers) ? keepUsers : 5));
+        typeof keepUsers === "number" && Number.isInteger(keepUsers) ? keepUsers : 5));
 
       // Preserve Pi's file-operation metadata across subsequent compactions. Pi carries the previous
       // lists forward only for its own checkpoints, so merge ours here.
@@ -96,7 +138,7 @@ export default function (pi: ExtensionAPI) {
       return { compaction: {
         summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
         usage: response.usage,
-        details: { readFiles, modifiedFiles, strategy: "claude-continuation-summary-v1" },
+        details: { readFiles, modifiedFiles, strategy: "claude-continuation-summary-v1", trigger },
       } };
     } catch (error) {
       if (!signal.aborted) ctx.ui.notify(

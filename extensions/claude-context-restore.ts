@@ -15,7 +15,8 @@ const FILE_TOOLS = new Set(["read", "write", "edit", "Read", "Write", "Edit", "M
 const PER_RESOURCE = 20_000;
 const SKILLS_TOTAL = 100_000;
 
-function textOf(message: { content?: unknown }): string {
+function textOf(message: AgentMessage): string {
+  if (!("content" in message)) return "";
   if (typeof message.content === "string") return message.content;
   return Array.isArray(message.content)
     ? message.content.filter(c => c?.type === "text").map(c => c.text).join("\n") : "";
@@ -105,7 +106,8 @@ export default function (pi: ExtensionAPI) {
     const index = branch.findLastIndex(e => e.type === "compaction");
     const checkpoint = branch[index];
     if (checkpoint?.type !== "compaction" || (checkpoint.details as any)?.strategy !== "claude-continuation-summary-v1") return;
-    const key = `${ctx.sessionManager.getSessionId()}:${checkpoint.id}`;
+    const editId = branch.findLast(e => e.type === "context_edit")?.id ?? "none";
+    const key = `${ctx.sessionManager.getSessionId()}:${checkpoint.id}:${editId}`;
     if (cached?.key === key) return cached;
 
     const skillPaths = new Set(pi.getCommands().filter(c => c.source === "skill")
@@ -189,7 +191,7 @@ export default function (pi: ExtensionAPI) {
     const bundle = await prepare(ctx);
     if (!bundle) return;
     const marker = `[claude-context-restore:${bundle.key}]`;
-    let messages = event.messages.filter(m => !textOf(m).startsWith(marker));
+    let messages = event.messages.filter(m => !textOf(m).startsWith("[claude-context-restore:"));
     const anchor = messages.findIndex(m => m.role === "compactionSummary");
     if (anchor < 0) return;
     const systemPrompt = getCurrentSystemPrompt(messages.filter(m => m.role === "system"));
