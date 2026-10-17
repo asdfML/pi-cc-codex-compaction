@@ -30,14 +30,13 @@ export default function (pi: ExtensionAPI) {
     const used = calculateContextTokens(message.usage);
     if (!Number.isFinite(used) || used <= 0) return;
     const projectedTokens = event.context.contextMessages.reduce((n, m) => n + estimateTokens(m), 0);
-    // Usage includes restore's request-local resources. Current tool results arrived after that measurement.
     const pendingTokens = event.context.pendingMessages.reduce((n, m) => n + estimateTokens(m), 0);
-    const tokens = pendingTokens + Math.max(projectedTokens, used + event.toolResults.reduce((n, m) => n + estimateTokens(m), 0));
+    const effectiveRequestContextTokens = pendingTokens + Math.max(projectedTokens, used + event.toolResults.reduce((n, m) => n + estimateTokens(m), 0));
     const readOnlyTools = new Set(["read", "Read", "grep", "find", "ls",
       ...pi.getAllTools().filter(t => t.annotations?.readOnlyHint === true).map(t => t.name)]);
     const plan = planClaudeCleanup({ branch: ctx.sessionManager.getBranch(),
       projected: event.context.contextEntries, drafts: event.entries, currentId: event.messageEntryId,
-      readOnlyTools, tokens, contextWindow: model.contextWindow, reserveTokens: settings.reserveTokens });
+      readOnlyTools, tokens: effectiveRequestContextTokens, contextWindow: model.contextWindow, reserveTokens: settings.reserveTokens });
     if (plan.action === "keep") return;
     ctx.ui.notify(`Claude cleanup cleared ${plan.entries.length} older tool output(s); original evidence remains in session history`, "info");
     return { entries: [...event.entries, ...plan.entries] };

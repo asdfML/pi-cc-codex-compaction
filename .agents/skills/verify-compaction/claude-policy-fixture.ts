@@ -11,6 +11,11 @@ export default function (pi: ExtensionAPI) {
       },
     });
   }
+  pi.registerTool({ name: "public_finish", label: "Public finish", description: "Complete the final public synthetic step. No file or network access.",
+    parameters: Type.Object({}), async execute() {
+      return { content: [{ type: "text", text: "Final public step completed." }], details: undefined };
+    },
+  });
   let calls = 0;
   pi.registerTool({ name: "public_refill", label: "Public refill", description: "Return the next numbered public synthetic sample. No file or network access.",
     parameters: Type.Object({}), async execute() {
@@ -23,9 +28,12 @@ export default function (pi: ExtensionAPI) {
     async execute() { return { content: [{ type: "text", text: "Public resource word: ORCHID." }], details: undefined }; },
   });
   pi.on("session_start", () => pi.setActiveTools(process.env.CLAUDE_POLICY_MODE === "guard"
-    ? ["public_refill"] : process.env.CLAUDE_POLICY_MODE === "restore" ? ["read"] : ["public_archive", "public_pressure"]));
+    ? ["public_refill"] : process.env.CLAUDE_POLICY_MODE === "restore" ? ["read"]
+      : process.env.CLAUDE_POLICY_MODE === "multistep" ? ["public_archive", "public_pressure", "public_finish"] : ["public_archive", "public_pressure"]));
   pi.on("context", (event, ctx) => {
-    ctx.ui.notify(JSON.stringify({ probe: "policy-context", tools: event.messages.flatMap(m => m.role === "toolResult"
+    let support: unknown = null;
+    pi.events.emit("claude-bridge:context-edit-support", { version: 1, reply: (value: unknown) => { support = value; } });
+    ctx.ui.notify(JSON.stringify({ probe: "policy-context", support, tools: event.messages.flatMap(m => m.role === "toolResult"
       ? [{ name: m.toolName, length: JSON.stringify(m.content).length, cleared: JSON.stringify(m.content).includes("Older tool output cleared") }] : []) }), "info");
   });
 }

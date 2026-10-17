@@ -57,19 +57,21 @@ The threshold uses Pi's exact `compaction.enabled`, `reserveTokens`, and model o
 
 Three successful threshold summaries with at most one successful assistant response between them stop the next automatic threshold continuation. The guard derives its count from branch entries and records the trigger and model in successful checkpoints. A persisted user message, two successful responses, a successful manual or overflow checkpoint, an assistant `aborted` response, or a model change resets the streak. Failed attempts do not count. The stop aborts automatic work and leaves `/compact` available. Explicit overflow still follows Pi's separate bounded recovery path. Virtual models do not use the guard.
 
-A resumed or imported session can already exceed threshold before any `turn_end`. Pi can summarize it during preflight. This extension does not promise sweep-first behavior on that path. Preflight runs before a new user message is persisted, so a stopped session can require `/compact` before another prompt.
+A resumed or imported session can already exceed threshold before any `turn_end`. Pi can summarize it during preflight. This extension does not promise sweep-first behavior on that path. If the guard fires during preflight, Pi still stores the new user prompt but aborts its execution. Manual `/compact` clears the streak so work can continue.
 
-The local verification dependency is `.pi/pstack/bridge` at `a9d0eb1657708248c6d7f76eba228ea381bded0e`, with durable context-edit synchronization and its capability reply. This checkout is not installed globally. The reusable RPC probe accepts its path explicitly:
+The local verification dependency is `.pi/pstack/bridge`, with durable context-edit synchronization, its capability reply, and unfinished-task continuation after a rebuild. This checkout is not installed globally. The reusable RPC probe accepts its path explicitly:
 
 ```bash
 node .agents/skills/verify-compaction/probe-claude-policy.mjs enough .pi/pstack/bridge
+node .agents/skills/verify-compaction/probe-claude-policy.mjs multistep .pi/pstack/bridge
 node .agents/skills/verify-compaction/probe-claude-policy.mjs insufficient .pi/pstack/bridge
 node .agents/skills/verify-compaction/probe-claude-policy.mjs guard .pi/pstack/bridge
 node .agents/skills/verify-compaction/probe-claude-policy.mjs codex .pi/pstack/bridge
 node .agents/skills/verify-compaction/probe-claude-policy.mjs restore .pi/pstack/bridge
+node .agents/skills/verify-compaction/probe-claude-policy.mjs unsupported .pi/pstack/bridge-baseline
 ```
 
-Run probes serially. They use synthetic public tool results and a 75K threshold on the registered 1M `claude-haiku-5-5` model. The `enough` probe also forks and resumes the saved session. The `codex` probe uses public words without tools and checks a native encrypted checkpoint plus the next turn. The `restore` probe checks a public resource word absent from both the summary and retained tail. Each run writes its RPC log, persisted sessions, provider log when available, and assertions under the temporary `claude-policy` directory.
+Run probes serially. They use synthetic public tool results and a 75K threshold on the registered 1M `claude-haiku-5-5` model. The `enough` probe requires the immediate requested answer after cleanup and checks exact tool counts. The `multistep` probe also requires a remaining tool step. Both fork the saved session and resume it in the same process and in a new Pi process. The `unsupported` mode accepts a pristine Bridge path and adds public prompt padding to reach the threshold. It checks an absent capability reply, no context edits, and a threshold summary. Handler tests separately prove that missing capability blocks an otherwise eligible cleanup. The `codex` probe uses public words without tools and checks a native encrypted checkpoint plus the next turn. The `restore` probe checks a public resource word absent from both the summary and retained tail. Each run writes its RPC log, persisted sessions, provider log when available, and assertions under the temporary `claude-policy` directory.
 
 ## Install (local)
 
