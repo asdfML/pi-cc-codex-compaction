@@ -21,7 +21,8 @@
   },
   "files": [
     "extensions",
-    "prompts"
+    "prompts",
+    "src"
   ],
   "dependencies": {
     "pi-openai-toolkit": "0.22.1"
@@ -30,5 +31,8 @@
     "@earendil-works/pi-agent-core": "*",
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --test test/"
   }
 }

@@ -3,11 +3,12 @@ import {
   convertToLlm, serializeConversation,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
+import { strategyOf } from "../src/strategy.ts";
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_before_compact", async (event, ctx) => {
     const model = ctx.model;
-    if (model?.provider !== "claude-bridge") return;
+    if (!model || strategyOf(pi, ctx) !== "claude") return;
     const { preparation: p, signal } = event;
     if (signal.aborted) return { cancel: true };
 

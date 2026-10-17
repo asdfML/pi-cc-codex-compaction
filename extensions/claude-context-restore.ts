@@ -5,6 +5,7 @@ import { basename, dirname, resolve } from "node:path";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { strategyOf } from "../src/strategy.ts";
 
 const AGENTS = /^AGENTS(?:\.override)?\.md$/i;
 const INSTRUCTIONS = /<project_instructions path="([^"]+)">\n[\s\S]*?\n<\/project_instructions>/g;
@@ -152,7 +153,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_compact", async (_event, ctx) => {
-    if (ctx.model?.provider !== "claude-bridge") return;
+    if (strategyOf(pi, ctx) !== "claude") return;
     cached = undefined;
     const bundle = await prepare(ctx);
     if (bundle) ctx.ui.notify(`Claude context restored: ${bundle.agents.size} AGENTS, ` +
@@ -161,7 +162,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    if (ctx.model?.provider !== "claude-bridge") return;
+    if (strategyOf(pi, ctx) !== "claude") return;
     const bundle = await prepare(ctx);
     if (!bundle) return;
     for (const file of event.systemPromptOptions.contextFiles) {
@@ -171,7 +172,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("context_with_system", async (event, ctx) => {
-    if (ctx.model?.provider !== "claude-bridge") return;
+    if (strategyOf(pi, ctx) !== "claude") return;
     const bundle = await prepare(ctx);
     if (!bundle) return;
     const marker = `[claude-context-restore:${bundle.key}]`;

@@ -7,6 +7,27 @@ Pi compaction that follows the host harness of the active model:
 
 Other models fall through to Pi's default compaction.
 
+## Configuration
+
+Choose the strategy per model in `~/.pi/agent/settings.json` (or project `.pi/settings.json`):
+
+```json
+{
+  "pi-cc-codex-compaction": {
+    "strategies": {
+      "claude-bridge/*": "claude",
+      "openai-codex/*": "codex",
+      "openai-codex/codex-auto-review": "pi"
+    }
+  }
+}
+```
+
+- Keys are `provider/model-id` or `provider/*` (all current and future models of the provider). An exact key wins over `provider/*`.
+- Values: `claude`, `codex`, or anything else (e.g. `pi`) to leave the model to Pi's/Toolkit's default compaction.
+- Without the setting, the defaults are `claude-bridge/*` → `claude` and `openai-codex/*` → `codex`.
+- `codex` needs an `openai-codex-responses` model with Remote V2 access; otherwise compaction is cancelled and history is kept.
+
 ## Install (local)
 
 ```bash

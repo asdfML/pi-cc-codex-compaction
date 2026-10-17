@@ -8,13 +8,12 @@ import registerToolkit from "pi-openai-toolkit/src/extension-runtime.ts";
 import { executeRemoteV2Compaction } from "pi-openai-toolkit/src/remote-v2-client.ts";
 import { serializeMessagesToResponsesInputWithLimits } from "pi-openai-toolkit/src/serializer.ts";
 import { isNativeCompactionDetails } from "pi-openai-toolkit/src/types.ts";
+import { strategyOf } from "../src/strategy.ts";
 
 const POLICY = "codex-0.162.1";
 const TOKEN_BUDGET = 64_000;
 const BASE_SECTIONS = new Set(["tools", "rules", "docs"]);
 type Item = Record<string, any>;
-const targeted = (ctx: ExtensionContext) => ctx.model?.provider === "openai-codex"
-  && ["gpt-6.1-sol", "gpt-6-astra"].includes(ctx.model.id);
 const tokens = (text: string) => Math.ceil(Buffer.byteLength(text, "utf8") / 4);
 
 // Codex 0.162.1 utils/string: middle truncation, UTF-8 boundaries, marker outside the budget.
@@ -194,6 +193,7 @@ async function prefixMessage(message: any) {
 }
 
 export default function register(pi: ExtensionAPI, dependencies = { registerToolkit, remoteCompact: executeRemoteV2Compaction }) {
+  const targeted = (ctx: ExtensionContext) => strategyOf(pi, ctx) === "codex";
   const active = new WeakMap<AbortSignal, { previous: any; prompt: string; prefix: string; context: string;
     systemRewrites: Map<string, Item | undefined>; users: Item[]; window: number; completed?: boolean }>();
   const requestPrompts = new Map<string, string>();
