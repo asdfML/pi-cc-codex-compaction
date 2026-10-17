@@ -56,7 +56,7 @@ export default function (pi: ExtensionAPI) {
       let summary = response.content.filter(c => c.type === "text").map(c => c.text).join("\n").trim();
       if (!summary) throw new Error("Claude returned an empty summary");
       const keepUsers = (pi.getSettings() as Record<string, any>)["pi-cc-codex-compaction"]?.claude?.retainedUserMessages;
-      summary += formatUserMessages(recentUserMessages(p.previousSummary, [...older, ...prefix],
+      summary += formatUserMessages(recentUserMessages(p.previousSummary, [...older, ...prefix], retained,
         Number.isInteger(keepUsers) ? keepUsers : 5));
 
       // Preserve Pi's file-operation metadata across subsequent compactions.

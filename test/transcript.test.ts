@@ -11,8 +11,17 @@ test("tool results are not truncated", () => {
 });
 
 test("recent user messages carry forward across compactions and keep the last N", () => {
-  const first = formatUserMessages(recentUserMessages(undefined, [user("a"), user("b")], 3));
-  const second = recentUserMessages(`summary${first}`, [user("c"), user("d")], 3);
-  assert.deepEqual(second, ["b", "c", "d"]);
-  assert.match(recentUserMessages(undefined, [user("y".repeat(20_000))], 1)[0], /characters truncated/);
+  const first = formatUserMessages(recentUserMessages(undefined, [user("a"), user("b")], [], 3));
+  assert.deepEqual(recentUserMessages(`summary${first}`, [user("c"), user("d")], [], 3).items, ["b", "c", "d"]);
+  assert.match(recentUserMessages(undefined, [user("y".repeat(20_000))], [], 1).items[0], /characters truncated/);
+});
+
+test("prompts kept verbatim after the summary are listed once, not duplicated next time", () => {
+  const first = recentUserMessages(undefined, [user("a")], [user("b"), user("c")], 5);
+  assert.deepEqual(first, { items: ["a", "b", "c"], kept: 2 });
+  // Next compaction re-reads the kept tail (b, c) as summarized history.
+  const next = recentUserMessages(`s${formatUserMessages(first)}`, [user("b"), user("c"), user("d")], [user("e")], 5);
+  assert.deepEqual(next, { items: ["a", "b", "c", "d", "e"], kept: 1 });
+  // Old-format block without kept="" still parses.
+  assert.deepEqual(recentUserMessages(`s\n\n<recent-user-messages>\n["x"]\n</recent-user-messages>`, [], [], 5).items, ["x"]);
 });

@@ -35,15 +35,21 @@ function clip(text: string): string {
   return `${text.slice(0, half)}\n…[${text.length - PER_MESSAGE_CHARS} characters truncated]…\n${text.slice(-half)}`;
 }
 
-// The last `count` user prompts, verbatim, carried forward across compactions.
-export function recentUserMessages(previousSummary: string | undefined, messages: Message[], count: number): string[] {
-  const block = previousSummary?.match(new RegExp(`<${TAG}>\\n([\\s\\S]*?)\\n</${TAG}>`))?.[1];
+// The last `count` user prompts, verbatim, carried forward across compactions. `retained` is the
+// tail Pi keeps after the summary; it is listed too, and `kept` marks how many block items came from
+// it, since the next compaction re-reads that tail as fresh history.
+export function recentUserMessages(previousSummary: string | undefined, summarized: Message[], retained: Message[], count: number) {
+  const match = previousSummary?.match(new RegExp(`<${TAG}(?: kept="(\\d+)")?>\\n([\\s\\S]*?)\\n</${TAG}>`));
   let carried: string[] = [];
-  try { carried = block ? JSON.parse(block) : []; } catch {}
-  const fresh = messages.filter(m => m.role === "user").map(m => contentText(m.content, "").trim()).filter(Boolean).map(clip);
-  return count > 0 ? [...carried, ...fresh].slice(-count) : [];
+  try { carried = match ? JSON.parse(match[2]) : []; } catch {}
+  carried = carried.slice(0, Math.max(0, carried.length - Number(match?.[1] ?? 0)));
+  const users = (messages: Message[]) => messages.filter(m => m.role === "user")
+    .map(m => contentText(m.content, "").trim()).filter(Boolean).map(clip);
+  const tail = users(retained);
+  const items = count > 0 ? [...carried, ...users(summarized), ...tail].slice(-count) : [];
+  return { items, kept: Math.min(tail.length, items.length) };
 }
 
-export function formatUserMessages(items: string[]): string {
-  return items.length ? `\n\n<${TAG}>\n${JSON.stringify(items, null, 1)}\n</${TAG}>` : "";
+export function formatUserMessages({ items, kept }: { items: string[]; kept: number }): string {
+  return items.length ? `\n\n<${TAG}${kept ? ` kept="${kept}"` : ""}>\n${JSON.stringify(items, null, 1)}\n</${TAG}>` : "";
 }
