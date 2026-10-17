@@ -194,3 +194,70 @@ test("Codex 0.163.0 checkpoint estimate does not block re-compaction", { skip },
   assert.equal(codex.itemTokens(item), 100_000);
   assert.doesNotThrow(() => codex.trimToolOutputs([item], "", undefined, 200_000));
 });
+
+const hugeText = "x".repeat(2_000);
+const toolTail = () => [
+  { role: "user", content: [{ type: "input_text", text: "keep me" }] },
+  { type: "function_call", call_id: "call_a", name: "read", arguments: "{}" },
+  { type: "function_call_output", call_id: "call_a", output: hugeText },
+  { type: "custom_tool_call_output", call_id: "call_b", output: hugeText },
+  { type: "tool_search_output", call_id: "call_c", tools: [{ name: "t", description: hugeText }] },
+];
+
+test("over-budget estimate with a non-tool tail returns unchanged cloned input for the remote call to judge", { skip }, async () => {
+  const { codex } = await load();
+  const input = [...toolTail(), { role: "assistant", content: [{ type: "output_text", text: hugeText }] }];
+  const before = structuredClone(input);
+  const result = codex.trimToolOutputs(input, "", undefined, 100);
+  assert.deepEqual(result, before);
+  assert.notEqual(result, input);
+  assert.notEqual(result[0], input[0]);
+  assert.deepEqual(input, before);
+});
+
+test("only the trailing tool outputs are rewritten and call IDs are kept", { skip }, async () => {
+  const { codex } = await load();
+  const input = toolTail();
+  const before = structuredClone(input);
+  const result = codex.trimToolOutputs(input, "", undefined, 100);
+  assert.deepEqual(input, before, "source is not mutated");
+  assert.deepEqual(result.slice(0, 2), before.slice(0, 2), "user message and call are untouched");
+  assert.deepEqual(result.slice(2).map((i: any) => i.call_id), ["call_a", "call_b", "call_c"]);
+  assert.match(result[2].output, /truncated/);
+  assert.match(result[3].output, /truncated/);
+  assert.deepEqual(result[4].tools, []);
+  assert.throws(() => codex.trimToolOutputs(input, "", undefined, 0), /Missing compaction context window/);
+  assert.throws(() => codex.trimToolOutputs(input, "", undefined, Number.NaN), /Missing compaction context window/);
+});
+
+for (const fallback of [false, true]) {
+  test(`a remote rejection after best-effort trimming cancels compaction${fallback ? " even if the toolkit returns a text fallback" : ""}`, { skip }, async () => {
+    const { codex } = await load();
+    const sent: any[] = [];
+    let remote: any, beforeCompact: any;
+    const pi = { on: (name: string, handler: any) => { if (name === "session_before_compact") beforeCompact = handler; },
+      getSettings: () => ({}), getCommands: () => [], getAllTools: () => [], events: { on: () => () => {}, emit() {} } };
+    const registerToolkit = (wrapped: any, options: any) => {
+      remote = options.remoteCompact;
+      wrapped.on("session_before_compact", async (event: any) => {
+        const input = [...toolTail(), { role: "assistant", content: [{ type: "output_text", text: hugeText }] }];
+        const result = await remote({ signal: event.signal, settings: {}, runtime: { currentModel: { contextWindow: 100 } },
+          request: { input, instructions: "", tools: undefined } });
+        if (result.ok) return { compaction: {} };
+        return fallback ? { compaction: { summary: "text fallback", firstKeptEntryId: "x", tokensBefore: 1, details: {} } } : { cancel: true };
+      });
+    };
+    const rejected = { ok: false, reason: "non-2xx", status: 400, errorCode: "context_length_exceeded" };
+    codex.default(pi, { registerToolkit, remoteCompact: async (options: any) => { sent.push(options.request.input); return rejected; } });
+    const notes: string[] = [];
+    const model = { provider: "openai-codex", id: "gpt-6-astra", api: "openai-codex-responses", contextWindow: 100 };
+    const ctx = { model, ui: { notify: (m: string) => notes.push(m) }, getSystemPrompt: () => "system",
+      sessionManager: { getBranch: () => [], buildSessionProjection: () => ({ messages: [] }) } };
+    const result = await beforeCompact({ signal: new AbortController().signal }, ctx);
+    assert.deepEqual(result, { cancel: true });
+    assert.equal(sent.length, 1, "the remote service was asked even though the estimate exceeds the window");
+    assert.equal(sent[0].length, 6);
+    if (fallback) assert.match(notes.join("\n"), /text fallback rejected; context preserved/);
+    else assert.deepEqual(notes, [], "the toolkit's own cancellation is passed through unchanged");
+  });
+}
