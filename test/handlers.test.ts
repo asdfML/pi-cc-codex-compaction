@@ -2,29 +2,52 @@
 // Uses the local managed Pi install; set PI_HOST_MODULES to another node_modules to override.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const install = join(homedir(), ".pi/agent/install");
+const agent = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
+const install = process.env.PI_MANAGED_INSTALL_ROOT || join(agent, "install");
 const root = process.env.PI_HOST_MODULES ?? (existsSync(join(install, "current-version"))
   ? join(install, "releases", readFileSync(join(install, "current-version"), "utf8").trim(), "node_modules") : "");
 const skip = existsSync(join(root, "jiti")) ? false : "Pi host modules not found";
+const hostDist = join(root, "@earendil-works/pi-coding-agent/dist");
+const repo = fileURLToPath(new URL("..", import.meta.url));
 
 async function load() {
   const { createJiti } = await import(join(root, "jiti/lib/jiti.mjs"));
-  const jiti = createJiti(import.meta.url, { interopDefault: false, alias: Object.fromEntries(
-    ["pi-ai", "pi-coding-agent", "pi-agent-core"].map(n => [`@earendil-works/${n}`, join(root, "@earendil-works", n)])) });
-  const repo = new URL("..", import.meta.url).pathname;
+  const extensionView = join(hostDist, "core/extensions/pi-ai-extension-view.js");
+  // Load factories for direct invocation, but resolve pi-ai like Pi's extension loader does.
+  // Toolkit 0.22 imports legacy Type from this view, not from pi-ai's core entry.
+  const jiti = createJiti(import.meta.url, { interopDefault: false, alias: {
+    "@earendil-works/pi-ai": existsSync(extensionView) ? extensionView : join(root, "@earendil-works/pi-ai/dist/index.js"),
+    "@earendil-works/pi-coding-agent": join(hostDist, "index.js"),
+    "@earendil-works/pi-agent-core": join(root, "@earendil-works/pi-agent-core/dist/index.js"),
+  } });
   return {
-    core: { ...await import(join(root, "@earendil-works/pi-coding-agent/dist/index.js")),
-      ...await import(join(root, "@earendil-works/pi-coding-agent/dist/core/compaction/compaction.js")) },
+    core: { ...await import(join(hostDist, "index.js")),
+      ...await import(join(hostDist, "core/compaction/compaction.js")) },
     claude: await jiti.import(join(repo, "extensions/claude-compaction.ts")),
     restore: await jiti.import(join(repo, "extensions/claude-context-restore.ts")),
     codex: await jiti.import(join(repo, "extensions/codex-native-compaction.ts")),
   };
 }
+
+test("the Pi extension loader loads every declared extension", { skip }, async () => {
+  const { discoverAndLoadExtensions } = await import(join(hostDist, "index.js"));
+  const { pi } = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
+  const paths = pi.extensions.map((path: string) => join(repo, path));
+  const scratch = await mkdtemp(join(tmpdir(), "pi-compaction-loader-"));
+  try {
+    const { extensions, errors } = await discoverAndLoadExtensions(paths, scratch, scratch);
+    assert.deepEqual(errors, []);
+    assert.equal(extensions.length, paths.length);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
 
 const user = (text: string) => ({ role: "user", content: text, timestamp: 0 });
 const entry = (id: string, message: unknown) => ({ type: "message", id, timestamp: "2026-10-16T00:00:00Z", message });
